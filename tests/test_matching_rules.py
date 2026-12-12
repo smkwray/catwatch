@@ -525,3 +525,24 @@ def test_load_ibtracs_events_collapses_storm_tracks(tmp_path):
     second = next(row for row in events if row["event_id"] == "ibtracs-2026002")
     assert second["peril_code"] == "japan_typhoon"
     assert second["event_name"] == "Unspecified Tropical Cyclone"
+
+
+def test_coarse_geography_cannot_promote_a_regional_overlap():
+    tranche = {
+        "tranche_id": "t1",
+        "sponsor_name": "Example Sponsor",
+        "region_codes": ["us"],
+        "region_match_scope": "candidate",
+        "peril_codes": ["us_wind"],
+        "risk_start_date": "2025-01-01",
+        "risk_end_date": "2027-01-01",
+    }
+    event = {
+        "event_id": "e1",
+        "peril_code": "us_wind",
+        "region_codes": ["florida"],
+        "start_time": "2026-05-01",
+    }
+    match = build_match(tranche, event)
+    assert match["match_scope"] == "candidate"
+    assert match["public_blockers"] == ["weak_region_evidence"]

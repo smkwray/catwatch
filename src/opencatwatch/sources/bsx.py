@@ -214,7 +214,7 @@ def _extract_maturity_from_lines(lines: list[str]) -> tuple[str | None, str]:
 
 
 def _extract_issue_amount(lines: list[str]) -> str | None:
-    pattern = re.compile(r"\b(?:US\$|USD|EUR|GBP)\s*([\d,]+(?:\.\d+)?)")
+    pattern = re.compile(r"\b(?:US\$|USD|EUR|GBP)\s*(\d[\d,]*(?:\.\d+)?)(?![\w,.])")
     try:
         start = lines.index("CFI code:")
         search_lines = lines[start + 2 :]

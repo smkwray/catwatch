@@ -137,6 +137,7 @@ _OVERRIDE_FIELDS = {
     "listed_date",
     "risk_start_date",
     "risk_end_date",
+    "region_match_scope",
 }
 
 _FIELD_PROVENANCE_KEYS = {
@@ -300,7 +301,7 @@ def _default_trigger_with_method(title: str, raw_trigger_type: str | None) -> tu
 
 
 def _extract_title_issue_amount(title: str) -> str | None:
-    match = re.search(r"\$([0-9][0-9,]*)", title)
+    match = re.search(r"\$([0-9][0-9,]*)(?![\w,.])", title)
     if not match:
         return None
     digits = match.group(1).replace(",", "")
@@ -309,7 +310,8 @@ def _extract_title_issue_amount(title: str) -> str | None:
 
 def _default_issue_amount_with_method(title: str, raw_issue_amount: str | None) -> tuple[str | None, str]:
     text = (raw_issue_amount or "").strip().replace(",", "")
-    if text:
+    # Older extracts could mistake an offering identifier such as US$ 144A for an amount.
+    if text and not re.search(rf"(?:\$|USD|EUR|GBP)\s*{re.escape(text)}[A-Za-z]", title):
         return text, "bsx_detail"
     embedded = _extract_title_issue_amount(title)
     if embedded:
@@ -590,6 +592,8 @@ def _resolve_sponsor_alias(
 
 
 def _apply_override(tranche: dict, field: str, value: str) -> None:
+    if field == "region_match_scope" and value != "candidate":
+        raise ValueError("region_match_scope can only restrict matches to candidate")
     if field in _LIST_FIELDS:
         tranche[field] = json.loads(value)
     else:

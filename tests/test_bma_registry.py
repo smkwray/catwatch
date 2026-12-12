@@ -3,7 +3,11 @@ from datetime import date
 from pathlib import Path
 
 from opencatwatch.config import Settings
-from opencatwatch.pipelines.registry import _default_trigger_with_method, build_registry
+from opencatwatch.pipelines.registry import (
+    _default_issue_amount_with_method,
+    _default_trigger_with_method,
+    build_registry,
+)
 from opencatwatch.sources.bma import (
     build_bma_aliases,
     build_bma_review_candidates,
@@ -1163,4 +1167,12 @@ def test_no_industry_loss_inference_from_generic_index():
     assert _default_trigger_with_method("Example Re", "index") == (None, "missing")
     assert _default_trigger_with_method("Example Re", "industry loss index") == (
         "industry_loss_index", "bsx_detail"
+    )
+
+
+def test_offering_identifier_is_not_principal():
+    assert _default_issue_amount_with_method("Example Re US$ 144A Notes", "144") == (None, "missing")
+    assert _default_issue_amount_with_method("Example Re $144A Notes", None) == (None, "missing")
+    assert _default_issue_amount_with_method("Example Re US$ 144A Notes", "125000000") == (
+        "125000000", "bsx_detail"
     )

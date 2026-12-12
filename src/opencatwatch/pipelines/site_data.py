@@ -1188,7 +1188,9 @@ def _fallback_tranche_issue_flags(tranche: dict | None) -> list[str]:
     region_codes = tranche.get("region_codes") or []
     if _requires_region_evidence(tranche) and not region_codes:
         flags.append("missing_region")
-    elif _requires_region_evidence(tranche) and region_source in {"missing", "peril_hint"}:
+    elif _requires_region_evidence(tranche) and (
+        region_source in {"missing", "peril_hint"} or tranche.get("region_match_scope") == "candidate"
+    ):
         flags.append("weak_region_evidence")
     if tranche.get("status") == "outstanding" and not tranche.get("maturity_date"):
         flags.append("missing_maturity")

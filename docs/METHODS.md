@@ -23,7 +23,7 @@ A tranche enters the public watchlist only when all of the following are true:
 3. the event geography overlaps the tranche coverage geography at the coarse text level,
 4. the source evidence for the tranche is not too weak.
 
-Matches that rely on `other_property_cat` or incomplete region evidence stay in the review-candidate set, shown separately from the public watchlist.
+When a region label cannot express a geographic exclusion or a different territory for each peril, a sourced `region_match_scope` override of `candidate` keeps those overlaps out of the public watchlist. Matches that rely on `other_property_cat` or incomplete region evidence stay in the review-candidate set, shown separately from the public watchlist.
 
 Every match carries classification metadata:
 - `match_scope`: `public` or `candidate`

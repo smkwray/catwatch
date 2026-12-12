@@ -57,7 +57,7 @@ def _tranche_issue_flags(tranche: dict[str, Any]) -> list[str]:
     region_codes = tranche.get("region_codes", []) or []
     if not region_codes:
         flags.append("missing_region")
-    elif region_source in {"missing", "peril_hint"}:
+    elif region_source in {"missing", "peril_hint"} or tranche.get("region_match_scope") == "candidate":
         flags.append("weak_region_evidence")
     if tranche.get("status") == "outstanding" and not tranche.get("maturity_date"):
         flags.append("missing_maturity")

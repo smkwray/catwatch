@@ -114,7 +114,7 @@ def test_directory_follows_only_the_filtered_next_page_and_ils_rows():
 
 def test_current_detail_prefers_maturity_field_over_conflicting_heading():
     html = """
-    <main><div class="field--name-companyname"><h5>Example Re Class A due July 25, 2023</h5></div>
+    <main><div class="field--name-companyname"><h5>Example Re Class A US$ 144A due July 25, 2023</h5></div>
     <div class="listing-type">Insurance Linked Security (ILS)</div>
     <div>Listing Date</div><time>08 Aug 2023</time>
     <div>Maturity Date</div><time>25 Jul 2033</time>
@@ -123,6 +123,7 @@ def test_current_detail_prefers_maturity_field_over_conflicting_heading():
     """
     row = parse_company_page(html, "https://example.com/company/123")
     assert row["company_id"] == "123"
+    assert row["issue_amount"] is None
     assert row["listed_date"] == "2023-08-08"
     assert row["maturity_date"] == "2033-07-25"
     assert row["maturity_extraction_method"] == "detail_field"
