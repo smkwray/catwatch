@@ -72,6 +72,22 @@ def test_fetch_nws_alerts_preserves_area_desc_and_ugc_codes(monkeypatch, tmp_pat
     assert rows[0]["source_event_id"] == "nws-1"
 
 
+def test_nws_mixed_coordinate_types_round_trip(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    ring = [[-81, 28], [-81, 28.73], [-80.25, 28.5], [-81, 28]]
+    features = [{"geometry": None}, {"geometry": {"type": "Polygon", "coordinates": [ring]}}]
+    monkeypatch.setattr(nws, "build_session", lambda settings: object())
+    monkeypatch.setattr(nws, "request_json", lambda *args: {"features": features})
+    rows = nws.fetch_nws_alerts(settings)
+    base = settings.processed_dir / "nws" / "alerts_active"
+    assert read_jsonl(base.with_suffix(".jsonl")) == rows
+    assert pl.read_parquet(base.with_suffix(".parquet")).to_dicts() == rows
+    features.clear()
+    assert nws.fetch_nws_alerts(settings) == []
+    assert read_jsonl(base.with_suffix(".jsonl")) == []
+    assert not base.with_suffix(".parquet").exists()
+
+
 def test_fetch_fema_paginates_and_writes_parquet(monkeypatch, tmp_path: Path):
     settings = _settings(tmp_path)
     pages = {

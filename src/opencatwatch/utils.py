@@ -53,10 +53,13 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def write_records_bundle(base_path: Path, rows: list[dict]) -> None:
-    write_jsonl(base_path.with_suffix(".jsonl"), rows)
+    jsonl = write_jsonl(base_path.with_suffix(".jsonl"), rows)
+    parquet = base_path.with_suffix(".parquet")
+    parquet.unlink(missing_ok=True)
     if pl is not None and rows:
-        df = pl.from_dicts(rows, infer_schema_length=len(rows))
-        df.write_parquet(base_path.with_suffix(".parquet"))
+        # Infer nested GeoJSON coordinate types across all numeric values.
+        columns = list(dict.fromkeys(key for row in rows for key in row))
+        pl.read_ndjson(jsonl, infer_schema_length=None).select(columns).write_parquet(parquet)
 
 
 def slugify(value: str) -> str:
