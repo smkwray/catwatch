@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ..config import Settings
+from ..http import has_contact
 from ..hygiene import validate_public_docs
 from ..utils import normalize_name, read_json, read_jsonl, write_json
 
@@ -23,12 +24,6 @@ RELEASE_THRESHOLDS = {
 }
 
 _NON_GEOGRAPHIC_PERILS = {"cyber", "mortality"}
-
-_PLACEHOLDER_USER_AGENT_MARKERS = {
-    "you@example.com",
-    "research project",
-    "set opencatwatch_user_agent",
-}
 
 _MANUAL_TABLE_SPECS = {
     "sponsor_aliases": {
@@ -95,14 +90,13 @@ def _dashboard_age_days(dashboard: dict, *, reference_date: date) -> int | None:
     as_of = _to_date(dashboard.get("as_of"))
     if not as_of:
         return None
-    return max(0, (reference_date - as_of).days)
+    return (reference_date - as_of).days
 
 
-def _has_real_user_agent(user_agent: str) -> bool:
-    normalized = (user_agent or "").strip().lower()
-    if not normalized:
-        return False
-    return all(marker not in normalized for marker in _PLACEHOLDER_USER_AGENT_MARKERS)
+def _maturity_before_listing(row: dict) -> bool:
+    listed = _to_date(row.get("listed_date"))
+    maturity = _to_date(row.get("maturity_date"))
+    return bool(listed and maturity and maturity < listed)
 
 
 def _family_name(row: dict) -> str:
@@ -515,16 +509,51 @@ def _build_release_checks(
     dashboard: dict,
     manual_tables: dict,
     public_limitations: list[str],
+    tranche_count: int,
 ) -> list[dict]:
     dashboard_age_days = _dashboard_age_days(dashboard, reference_date=settings.as_of_date)
     manual_issue_count = len(manual_tables.get("issues", []))
+    manifest_path = settings.processed_dir / "bsx" / "manifest.json"
+    manifest = read_json(manifest_path) if manifest_path.exists() else {}
+    retrieved = _to_date(manifest.get("retrieved_at"))
+    bsx_complete = (
+        manifest.get("crawl_complete") is True
+        and manifest.get("expected_count") == manifest.get("record_count") == tranche_count
+        and tranche_count > 0
+        and retrieved is not None
+        and 0 <= (settings.as_of_date - retrieved).days <= RELEASE_THRESHOLDS["dashboard_max_age_days"]
+    )
+    required_inputs = [
+        "bma/entity_matches.jsonl",
+        "sec/sponsor_spv_links.jsonl",
+        "nws/alerts_active.jsonl",
+        "usgs/events.jsonl",
+        "ibtracs/manifest.json",
+        "openfema/manifest.json",
+        "noaa_stormevents/manifest.json",
+    ]
+    missing_inputs = [path for path in required_inputs if not (settings.processed_dir / path).is_file()]
     checks = [
+        {
+            "name": "source_inputs_present",
+            "passed": not missing_inputs,
+            "actual": missing_inputs,
+            "target": [],
+            "detail": "Missing regulator, filing or hazard inputs preclude a full release.",
+        },
         {
             "name": "explicit_as_of_date",
             "passed": settings.as_of_date_is_explicit,
             "actual": settings.as_of_date_is_explicit,
             "target": True,
             "detail": "Release builds must pin OPENCATWATCH_AS_OF_DATE for reproducible snapshots.",
+        },
+        {
+            "name": "bsx_complete",
+            "passed": bsx_complete,
+            "actual": bsx_complete,
+            "target": True,
+            "detail": "A recent full BSX crawl must account for every listing.",
         },
         {
             "name": "sponsor_coverage",
@@ -539,6 +568,13 @@ def _build_release_checks(
             "actual": coverage.get("region_coverage_pct", 0.0),
             "target": f">={RELEASE_THRESHOLDS['region_coverage_pct']}",
             "detail": "Region coverage on material tranches.",
+        },
+        {
+            "name": "maturity_before_listing",
+            "passed": issues["maturity_before_listing"] == 0,
+            "actual": issues["maturity_before_listing"],
+            "target": 0,
+            "detail": "Material tranches cannot mature before listing.",
         },
         {
             "name": "outstanding_missing_maturity",
@@ -572,7 +608,7 @@ def _build_release_checks(
         },
         {
             "name": "dashboard_current",
-            "passed": dashboard_age_days is not None and dashboard_age_days <= RELEASE_THRESHOLDS["dashboard_max_age_days"],
+            "passed": dashboard_age_days is not None and 0 <= dashboard_age_days <= RELEASE_THRESHOLDS["dashboard_max_age_days"],
             "actual": dashboard_age_days,
             "target": f"<={RELEASE_THRESHOLDS['dashboard_max_age_days']} days",
             "detail": "Dashboard as_of date is recent enough for public release.",
@@ -614,8 +650,8 @@ def _build_release_checks(
         },
         {
             "name": "non_placeholder_user_agent",
-            "passed": _has_real_user_agent(settings.user_agent),
-            "actual": _has_real_user_agent(settings.user_agent),
+            "passed": has_contact(settings.user_agent),
+            "actual": has_contact(settings.user_agent),
             "target": "real contact string",
             "detail": "Live fetches require a real operator contact string.",
         },
@@ -743,6 +779,7 @@ def collect_audit_payload(settings: Settings) -> dict:
         "watchlist_review_candidates": len(candidate_matches),
         "public_watchlist_rows_with_blockers": public_rows_with_blockers,
         "candidate_match_ratio_pct": round((len(candidate_matches) / len(matches) * 100.0), 2) if matches else 0.0,
+        "maturity_before_listing": sum(map(_maturity_before_listing, material)),
         "outstanding_missing_maturity": sum(
             1 for row in material if row.get("status") == "outstanding" and not row.get("maturity_date")
         ),
@@ -763,6 +800,7 @@ def collect_audit_payload(settings: Settings) -> dict:
         dashboard=dashboard,
         manual_tables=manual_tables,
         public_limitations=public_limitations,
+        tranche_count=len(tranches),
     )
 
     return {
@@ -890,6 +928,7 @@ def _render_markdown(payload: dict) -> str:
             f"- Watchlist review candidates: {issues.get('watchlist_review_candidates', 0)}",
             f"- Public watchlist rows with blockers: {issues.get('public_watchlist_rows_with_blockers', 0)}",
             f"- Candidate match ratio (%): {issues.get('candidate_match_ratio_pct', 0.0)}",
+            f"- Maturity before listing: {issues.get('maturity_before_listing', 0)}",
             f"- Outstanding rows without maturity: {issues.get('outstanding_missing_maturity', 0)}",
             f"- Broad peril rows in registry: {issues.get('broad_peril_rows', 0)}",
             f"- Missing issue amount rows: {issues.get('missing_issue_amount', 0)}",
@@ -942,6 +981,8 @@ def audit_processed_data(settings: Settings) -> str:
     reports_dir = settings.reports_dir
     reports_dir.mkdir(parents=True, exist_ok=True)
     write_json(reports_dir / "data_audit.json", payload)
+    if settings.staged:
+        write_json(settings.dashboard_path.with_name("audit.json"), payload)
     (reports_dir / "data_audit.md").write_text(_render_markdown(payload), encoding="utf-8")
     return str(reports_dir / "data_audit.md")
 
@@ -954,13 +995,16 @@ def validate_public_snapshot(settings: Settings, *, check_freshness: bool = True
     payload = read_json(audit_path)
     failed_checks = (payload.get("release_gate") or {}).get("failed_checks") or []
     snapshot_failures: list[str] = []
+    site_audit = settings.dashboard_path.with_name("audit.json")
+    if not site_audit.exists() or read_json(site_audit) != payload:
+        snapshot_failures.append("site_audit_mismatch")
     if not dashboard:
         snapshot_failures.append("missing_dashboard")
     elif dashboard.get("demo_mode"):
         snapshot_failures.append("dashboard_demo_mode")
     else:
         dashboard_age_days = _dashboard_age_days(dashboard, reference_date=settings.as_of_date)
-        if dashboard_age_days is None or (
+        if dashboard_age_days is None or dashboard_age_days < 0 or (
             check_freshness and dashboard_age_days > RELEASE_THRESHOLDS["dashboard_max_age_days"]
         ):
             snapshot_failures.append("dashboard_current")
@@ -978,7 +1022,9 @@ def validate_public_snapshot(settings: Settings, *, check_freshness: bool = True
         audit_divergences = _snapshot_audit_divergences(dashboard, payload)
         if audit_divergences:
             snapshot_failures.append(f"dashboard_audit_divergence:{','.join(audit_divergences)}")
-    if failed_checks:
+    if _to_date(payload.get("generated_at")) != _to_date(dashboard.get("as_of")):
+        snapshot_failures.append("audit_date_mismatch")
+    if failed_checks or (payload.get("release_gate") or {}).get("passed") is not True:
         snapshot_failures.append(f"audit_release_gate:{','.join(failed_checks)}")
     if snapshot_failures:
         raise RuntimeError("public snapshot validation failed: " + "; ".join(snapshot_failures))
@@ -992,6 +1038,8 @@ def run_release_check(settings: Settings) -> str:
         raise RuntimeError("public docs check failed: " + "; ".join(public_doc_errors))
     if not settings.as_of_date_is_explicit:
         raise RuntimeError("release check requires explicit OPENCATWATCH_AS_OF_DATE for reproducible rebuilds")
+    if not 0 <= (date.today() - settings.as_of_date).days <= RELEASE_THRESHOLDS["dashboard_max_age_days"]:
+        raise RuntimeError("release check requires a current, non-future as-of date")
     env = dict(os.environ)
     src_path = str(project_root / "src")
     existing_pythonpath = env.get("PYTHONPATH")
@@ -1055,10 +1103,17 @@ def build_manual_review_queue(settings: Settings, limit: int = 250) -> str:
         if row.get("status") == "outstanding" and not row.get("maturity_date"):
             issues.append("missing_maturity")
             actions.append("confirm maturity / risk end date")
+        if _maturity_before_listing(row):
+            issues.append("maturity_before_listing")
+            actions.append("check the listing and maturity fields against the exchange record")
+        if not is_programme_shell and not row.get("trigger_type"):
+            issues.append("missing_trigger_type")
+            actions.append("verify the trigger for this exact series and class")
         if not issues:
             continue
         priority = (
-            4 * int("missing_sponsor" in issues)
+            10 * int("maturity_before_listing" in issues)
+            + 4 * int("missing_sponsor" in issues)
             + 3 * int("missing_region" in issues)
             + 2 * int("broad_peril" in issues)
             + 1 * int("missing_maturity" in issues)
@@ -1083,6 +1138,7 @@ def build_manual_review_queue(settings: Settings, limit: int = 250) -> str:
         )
     queue_rows.sort(
         key=lambda row: (
+            "maturity_before_listing" not in row["issues"],
             int(bool(row["is_programme_shell"])),
             tranche_priority_order.get(str(row["tranche_name"]), 10_000),
             family_priority_order.get(str(row["family_name"]), 10_000),
@@ -1090,7 +1146,7 @@ def build_manual_review_queue(settings: Settings, limit: int = 250) -> str:
             normalize_name(str(row["tranche_name"])),
         )
     )
-    output_path = settings.manual_dir / "review_queue.csv"
+    output_path = (settings.output_root if settings.staged else settings.manual_dir) / "review_queue.csv"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(

@@ -22,10 +22,7 @@ install:
 demo:
 	$(PYTHON) -m opencatwatch demo-site-data
 
-fetch:
-	bash scripts/fetch_all_minimal.sh
-
-refresh:
+fetch refresh:
 	$(PYTHON) -m opencatwatch refresh-all
 
 registry:

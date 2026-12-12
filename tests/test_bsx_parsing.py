@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from opencatwatch.sources.bsx import (
     _clean_issuer_name,
     _extract_maturity_date,
@@ -94,35 +96,42 @@ def test_parse_company_page_extracts_redemption_date_from_structured_table():
     assert row["maturity_extraction_method"] == "detail_table"
 
 
-def test_parse_listing_links_deduplicates_relative_and_absolute_urls():
+def test_directory_follows_only_the_filtered_next_page_and_ils_rows():
     html = """
-    <html><body>
-      <a href="company_details.php?CompanyID=1">One</a>
-      <a href="/company_details.php?CompanyID=1">Duplicate One</a>
-      <a href="https://www.bsx.com/company_details.php?CompanyID=2">Two</a>
-      <a href="other.php?id=3">Ignore</a>
-    </body></html>
+    <a href="/company/999">Unrelated</a>
+    <table><tbody>
+      <tr><td><a href="/company/123">Example</a></td><td>Insurance Linked Security (ILS)</td></tr>
+    </tbody></table>
+    <a href="?page=0">Previous</a>
+    <a href="?CoListingType=4&amp;CoStatus=1&amp;page=2" rel="next">Next</a>
     """
-    links = parse_listing_links(html, "https://www.bsx.com/comp_insurance_linked_securities.php")
-    assert links == [
-        "https://www.bsx.com/company_details.php?CompanyID=1",
-        "https://www.bsx.com/company_details.php?CompanyID=2",
-    ]
+    base = "https://example.com/listed-securities"
+    assert parse_listing_links(html, base) == ["https://example.com/company/123"]
+    assert parse_pagination_links(html, base) == [base + "?CoListingType=4&CoStatus=1&page=2"]
+    with pytest.raises(ValueError, match="unexpected row"):
+        parse_listing_links(html.replace("Insurance Linked Security (ILS)", "Fund"), base)
 
 
-def test_parse_pagination_links_reads_current_page_navigation():
+def test_current_detail_prefers_maturity_field_over_conflicting_heading():
     html = """
-    <html><body>
-      <a href="comp_insurance_linked_securities.php?Process=7&CompanyName=&CurrentPage=2">&gt;&gt;</a>
-      <a href="/comp_insurance_linked_securities.php?Process=7&CompanyName=&CurrentPage=3">3</a>
-      <a href="company_details.php?CompanyID=1">Detail</a>
-    </body></html>
+    <main><div class="field--name-companyname"><h5>Example Re Class A due July 25, 2023</h5></div>
+    <div class="listing-type">Insurance Linked Security (ILS)</div>
+    <div>Listing Date</div><time>08 Aug 2023</time>
+    <div>Maturity Date</div><time>25 Jul 2033</time>
+    <div>Listing Sponsor</div><span>Example Listing Agent</span>
+    <div>Status</div><span>Listed</span></main>
     """
-    links = parse_pagination_links(html, "https://www.bsx.com/comp_insurance_linked_securities.php")
-    assert links == [
-        "https://www.bsx.com/comp_insurance_linked_securities.php?Process=7&CompanyName=&CurrentPage=2",
-        "https://www.bsx.com/comp_insurance_linked_securities.php?Process=7&CompanyName=&CurrentPage=3",
-    ]
+    row = parse_company_page(html, "https://example.com/company/123")
+    assert row["company_id"] == "123"
+    assert row["listed_date"] == "2023-08-08"
+    assert row["maturity_date"] == "2033-07-25"
+    assert row["maturity_extraction_method"] == "detail_field"
+    assert row["listing_status"] == "Listed"
+    assert row["sponsor_name"] is None
+    assert parse_company_page(
+        html.replace("due July 25, 2023", "").replace("<div>Maturity Date</div><time>25 Jul 2033</time>", ""),
+        "https://example.com/company/123",
+    )["maturity_date"] is None
 
 
 def test_parse_date_maybe_handles_month_day_year_without_comma():

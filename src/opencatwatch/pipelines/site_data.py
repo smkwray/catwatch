@@ -1550,6 +1550,8 @@ def build_site_data(settings: Settings) -> str:
                 "sponsor_name": _canonical_sponsor(row),
                 "listed_date": row.get("listed_date"),
                 "maturity_date": row.get("maturity_date"),
+                "trigger_type": row.get("trigger_type"),
+                "trigger_source_url": row.get("trigger_source_url"),
                 "issue_amount": _parse_issue_amount(row.get("issue_amount")),
                 "issue_amount_source_type": row.get("issue_amount_source_type") or "missing",
                 "issue_amount_source_url": row.get("issue_amount_source_url"),

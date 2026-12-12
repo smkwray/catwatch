@@ -5,7 +5,6 @@ import re
 from bs4 import BeautifulSoup
 
 from ..config import Settings
-from ..http import build_session, request_text
 from ..utils import normalize_name, utcnow_iso, write_json, write_records_bundle
 
 BMA_DIRECTORY_URL = "https://www.bma.bm/regulated-entities/"
@@ -159,7 +158,7 @@ def match_bma_entities(
                 "effective_date_raw": None,
                 "sector": ent["sector"],
                 "snippet": f"{ent['company_name']} | {ent['sector']} | {ent['license_type'] or ''}",
-                "retrieved_at": now,
+                "processed_at": now,
             })
     return matches
 
@@ -199,16 +198,18 @@ def build_bma_review_candidates(
                     "sector": entity.get("sector"),
                     "candidate_score": score,
                     "candidate_rank": rank,
-                    "retrieved_at": now,
+                    "processed_at": now,
                 }
             )
     return candidates
 
 
 def fetch_bma_for_names(settings: Settings, names: list[str]) -> dict[str, int]:
-    session = build_session(settings)
-    html = request_text(session, BMA_DIRECTORY_URL, settings)
-    directory = parse_bma_directory(html)
+    # The public BMA directory disallows general crawlers. Use an authorized local export.
+    path = settings.raw_dir / "bma" / "regulated-entities.html"
+    directory = parse_bma_directory(path.read_text(encoding="utf-8"))
+    if not directory:
+        raise ValueError("no entities in the supplied BMA directory")
     matches = match_bma_entities(names, directory, source_url=BMA_DIRECTORY_URL)
     review_candidates = build_bma_review_candidates(names, directory, source_url=BMA_DIRECTORY_URL)
     write_records_bundle(settings.processed_dir / "bma" / "entity_matches", matches)
@@ -220,7 +221,7 @@ def fetch_bma_for_names(settings: Settings, names: list[str]) -> dict[str, int]:
             "queried_names": len(names),
             "matches": len(matches),
             "review_candidates": len(review_candidates),
-            "retrieved_at": utcnow_iso(),
+            "processed_at": utcnow_iso(),
         },
     )
     return {"matches": len(matches), "review_candidates": len(review_candidates)}

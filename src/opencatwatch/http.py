@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -9,22 +10,27 @@ import requests
 from .config import Settings
 
 _INVALID_USER_AGENT_MARKERS = {
-    "you@example.com",
+    "example.com",
+    "example.org",
+    "example.net",
     "research project",
     "set opencatwatch_user_agent",
 }
 
 
-def _validate_live_user_agent(user_agent: str) -> None:
+def has_contact(user_agent: str) -> bool:
     normalized = (user_agent or "").strip().lower()
-    if not normalized or any(marker in normalized for marker in _INVALID_USER_AGENT_MARKERS):
+    return bool(re.search(r"(?:https?://|[\w.+-]+@)[\w.-]+\.[a-z]{2,}", normalized)) and not any(
+        marker in normalized for marker in _INVALID_USER_AGENT_MARKERS
+    )
+
+
+def build_session(settings: Settings) -> requests.Session:
+    if not has_contact(settings.user_agent):
         raise ValueError(
             "OPENCATWATCH_USER_AGENT must include a real operator contact URL or email before live fetches."
         )
 
-
-def build_session(settings: Settings) -> requests.Session:
-    _validate_live_user_agent(settings.user_agent)
     session = requests.Session()
     session.headers.update(
         {

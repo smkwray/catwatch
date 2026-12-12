@@ -10,6 +10,10 @@ Extraction is deterministic and tries, in order:
 4. curated alias dictionaries,
 5. manual review queue.
 
+The exchange’s labeled maturity field takes precedence over the title. A sourced tranche override can correct a conflicting date. Status and the default risk end are derived after correction. A remaining maturity before listing fails the release check.
+
+Trigger overrides match the exact listing title. Use the stated trigger for the relevant series and class. A sponsor name or an unrelated index reference does not establish a trigger. Unknown triggers remain in the coverage denominator and enter the review queue.
+
 ## Match methodology
 
 A tranche enters the public watchlist only when all of the following are true:

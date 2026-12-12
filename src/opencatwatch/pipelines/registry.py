@@ -218,7 +218,7 @@ def _status_from_listing(listing_status: str | None) -> str:
     if not listing_status:
         return "unknown"
     lower = listing_status.lower()
-    if "listed" in lower:
+    if lower.strip() == "listed":
         return "outstanding"
     if "mature" in lower or "expired" in lower:
         return "matured"
@@ -284,22 +284,17 @@ def _normalize_trigger_type(value: str | None) -> str | None:
     text = (value or "").strip().lower()
     if not text:
         return None
-    if "parametric" in text:
-        return "parametric"
-    if "industry" in text and "loss" in text:
+    normalized = re.sub(r"[ -]+", "_", text)
+    if normalized == "industry_loss":
         return "industry_loss_index"
-    if "index" in text or "indexed" in text:
-        return "industry_loss_index"
-    if "indemnity" in text:
-        return "indemnity"
-    return None
+    return normalized if normalized in {"indemnity", "parametric", "industry_loss_index"} else None
 
 
 def _default_trigger_with_method(title: str, raw_trigger_type: str | None) -> tuple[str | None, str]:
     normalized = _normalize_trigger_type(raw_trigger_type)
     if normalized:
         return normalized, "bsx_detail"
-    if "parametric" in title.lower():
+    if re.search(r"\bparametric\b", title, flags=re.IGNORECASE):
         return "parametric", "title_keyword"
     return None, "missing"
 
@@ -719,8 +714,14 @@ def build_registry(settings: Settings) -> str:
         )
         record_type = _infer_record_type(title=title, maturity_date=maturity_date)
 
+        # Preserve existing tranche IDs across the exchange's URL change.
+        identity = re.sub(
+            r"^https://www\.bsx\.com/company/(\d+)$",
+            r"https://www.bsx.com/company_details.php?CompanyID=\1",
+            row.get("source_url") or title,
+        )
         tranche = {
-            "tranche_id": hashlib.sha1((row.get("source_url") or title).encode("utf-8")).hexdigest()[:16],
+            "tranche_id": hashlib.sha1(identity.encode("utf-8")).hexdigest()[:16],
             "programme_id": slugify(issuer_name or title or "unknown-programme"),
             "record_type": record_type,
             "tranche_name": title,
@@ -775,12 +776,6 @@ def build_registry(settings: Settings) -> str:
             "region_source_url": row.get("source_url") if region_codes else None,
             "region_source_note": None,
             "risk_start_date": listed_date,
-            "risk_end_date": maturity_date,
-            "status": _derive_status(
-                row.get("listing_status"),
-                maturity_date=maturity_date,
-                as_of=settings.as_of_date,
-            ),
             "attribution_status": {
                 "sponsor": "sourced" if sponsor_name else "missing",
                 "trigger": trigger_source_type if trigger_type else "missing",
@@ -851,7 +846,6 @@ def build_registry(settings: Settings) -> str:
                 tranche["sponsor_source_note"] = sponsor_alias.get("notes")
                 tranche["sponsor_attribution_state"] = "alias_family"
 
-        original_maturity_date = tranche.get("maturity_date")
         for field in _OVERRIDE_FIELDS:
             if (title, field) in overrides:
                 override = overrides[(title, field)]
@@ -900,6 +894,8 @@ def build_registry(settings: Settings) -> str:
         trigger_override = trigger_overrides.get(title)
         if trigger_override is not None:
             tranche["trigger_type"] = _normalize_trigger_type(str(trigger_override.get("trigger_type") or ""))
+            if not tranche["trigger_type"]:
+                raise ValueError(f"unsupported trigger override for {title}")
             _apply_field_provenance(
                 tranche,
                 "trigger_type",
@@ -908,10 +904,13 @@ def build_registry(settings: Settings) -> str:
                 note=trigger_override.get("notes"),
             )
 
-        if tranche.get("maturity_date") and (
-            not tranche.get("risk_end_date") or tranche.get("risk_end_date") == original_maturity_date
-        ):
+        if (title, "risk_end_date") not in overrides:
             tranche["risk_end_date"] = tranche.get("maturity_date")
+
+        if "status" not in tranche:
+            tranche["status"] = _derive_status(
+                row.get("listing_status"), tranche.get("maturity_date"), as_of=settings.as_of_date
+            )
 
         canonical_sponsor = tranche.get("sponsor_name") or tranche.get("sec_sponsor_name")
         tranche["attribution_status"] = {

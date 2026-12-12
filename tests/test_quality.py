@@ -345,7 +345,7 @@ def test_build_manual_review_queue_prioritizes_material_tranches_over_programme_
         rows = list(csv.DictReader(fh))
 
     assert rows[0]["tranche_name"] == "Material Tranche"
-    assert rows[0]["issues"] == "missing_sponsor; missing_region; broad_peril"
+    assert rows[0]["issues"] == "missing_sponsor; missing_region; broad_peril; missing_trigger_type"
     assert rows[1]["tranche_name"] == "Program Shell"
     assert rows[1]["issues"] == "programme_shell; missing_sponsor; missing_region; broad_peril; missing_maturity"
 
@@ -719,7 +719,8 @@ def test_collect_audit_payload_flags_demo_dashboard(tmp_path: Path):
     assert "dashboard_not_demo" in payload["release_gate"]["failed_checks"]
 
 
-def test_collect_audit_payload_release_gate_thresholds(tmp_path: Path):
+def test_collect_audit_payload_release_gate_thresholds(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("opencatwatch.pipelines.quality.has_contact", lambda _: True)
     settings = Settings(
         user_agent="OpenCatWatch/0.1 (contact contact@example.com)",
         timeout_seconds=5,
@@ -768,7 +769,16 @@ def test_collect_audit_payload_release_gate_thresholds(tmp_path: Path):
 
     payload = collect_audit_payload(settings)
 
-    assert payload["release_gate"]["passed"] is True
+    assert payload["release_gate"]["failed_checks"] == ["source_inputs_present", "bsx_complete"]
+    for path in payload["release_gate"]["checks"][0]["actual"]:
+        write_jsonl(settings.processed_dir / path, [])
+    manifest = settings.processed_dir / "bsx" / "manifest.json"
+    full = {"crawl_complete": True, "expected_count": 20, "record_count": 20, "retrieved_at": settings.as_of_timestamp}
+    write_json(manifest, full)
+    assert collect_audit_payload(settings)["release_gate"]["passed"] is True
+    for change in [{"crawl_complete": False}, {"expected_count": 21}, {"retrieved_at": "2000-01-01"}]:
+        write_json(manifest, {**full, **change})
+        assert "bsx_complete" in collect_audit_payload(settings)["release_gate"]["failed_checks"]
 
 
 def test_validate_public_snapshot_rejects_candidate_rows_in_public_watchlist(tmp_path: Path):
@@ -876,7 +886,8 @@ def test_validate_public_snapshot_rejects_stale_dashboard_as_of(tmp_path: Path):
     write_json(
         settings.data_dir.parent / "reports" / "data_audit.json",
         {
-            "release_gate": {"failed_checks": []},
+            "release_gate": {"passed": True, "failed_checks": []},
+            "generated_at": "2026-01-11T00:00:00Z",
             "counts": {
                 "public_watchlist_matches": 0,
                 "watchlist_review_candidates": 0,
@@ -893,6 +904,8 @@ def test_validate_public_snapshot_rejects_stale_dashboard_as_of(tmp_path: Path):
         },
     )
 
+    audit = read_json(settings.reports_dir / "data_audit.json")
+    write_json(settings.dashboard_path.with_name("audit.json"), audit)
     with pytest.raises(RuntimeError, match="dashboard_current"):
         validate_public_snapshot(settings)
 
@@ -930,7 +943,8 @@ def test_validate_public_snapshot_uses_settings_as_of_date_for_dashboard_age(tmp
     write_json(
         settings.data_dir.parent / "reports" / "data_audit.json",
         {
-            "release_gate": {"failed_checks": []},
+            "release_gate": {"passed": True, "failed_checks": []},
+            "generated_at": "2026-01-20T00:00:00Z",
             "counts": {
                 "public_watchlist_matches": 0,
                 "watchlist_review_candidates": 0,
@@ -947,7 +961,12 @@ def test_validate_public_snapshot_uses_settings_as_of_date_for_dashboard_age(tmp
         },
     )
 
+    audit = read_json(settings.reports_dir / "data_audit.json")
+    write_json(settings.dashboard_path.with_name("audit.json"), audit)
     assert validate_public_snapshot(settings).endswith("reports/data_audit.json")
+    write_json(settings.dashboard_path.with_name("audit.json"), {})
+    with pytest.raises(RuntimeError, match="site_audit_mismatch"):
+        validate_public_snapshot(settings, check_freshness=False)
 
 
 def test_run_release_check_invokes_validate_public_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -1081,3 +1100,25 @@ def test_validate_public_snapshot_rejects_audit_dashboard_divergence(tmp_path: P
 
     with pytest.raises(RuntimeError, match="dashboard_audit_divergence:watchlist_matches"):
         validate_public_snapshot(settings)
+
+
+def test_staged_audit_blocks_invalid_chronology_and_preserves_snapshot(tmp_path: Path):
+    settings = _settings(tmp_path / "data")
+    _write_manual_tables(settings)
+    public_dashboard = settings.dashboard_path
+    write_json(public_dashboard, {"as_of": "2025-01-01"})
+    settings.staged = True
+    rows = [
+        {"tranche_name": "A", "listed_date": "2025-02-01", "maturity_date": "2025-02-01"},
+        {"tranche_name": "B", "listed_date": "2025-02-01", "maturity_date": "2025-01-31"},
+    ]
+    write_jsonl(settings.processed_dir / "registry" / "tranches.jsonl", rows)
+    report = Path(audit_processed_data(settings))
+    payload = read_json(report.with_suffix(".json"))
+    assert payload["issues"]["maturity_before_listing"] == 1
+    assert "maturity_before_listing" in payload["release_gate"]["failed_checks"]
+    assert read_json(settings.dashboard_path.with_name("audit.json")) == payload
+    assert report.is_relative_to(settings.processed_dir)
+    assert read_json(public_dashboard) == {"as_of": "2025-01-01"}
+    with Path(build_manual_review_queue(settings)).open() as fh:
+        assert next(csv.DictReader(fh))["tranche_name"] == "B"

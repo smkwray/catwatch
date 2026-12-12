@@ -172,6 +172,10 @@ function resizeAllCharts() {
    Hero
    ============================================================ */
 
+function maturityConflict(row) {
+  return row.listed_date && row.maturity_date && row.maturity_date < row.listed_date;
+}
+
 function renderHero(dashboard, audit) {
   var kpis = dashboard.kpis || {};
   var sb = dashboard.story_blocks || {};
@@ -197,20 +201,27 @@ function renderHero(dashboard, audit) {
   var matEl = document.getElementById("stat-maturing");
   if (matEl) matEl.textContent = mat12 ? fmtCapital(mat12.total_issue_amount) : "—";
 
-  /* As-of date */
+  var asOf = dashboard.as_of;
+  var timestamp = Date.parse(asOf + "T00:00:00Z");
+  var age = Math.floor((Date.now() - timestamp) / 86400000);
+  var validDate = Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === asOf && age >= 0;
   var asOfEl = document.getElementById("as-of");
-  if (asOfEl) asOfEl.textContent = "As of " + (dashboard.as_of || "unknown");
+  asOfEl.textContent = validDate ? "Snapshot · " + asOf : "Invalid snapshot date";
 
-  /* Demo badge */
-  var demoBadge = document.getElementById("demo-badge");
-  if (demoBadge && dashboard.demo_mode) demoBadge.hidden = false;
+  var warnings = [];
+  if (!validDate) warnings.push("Snapshot age is unknown.");
+  else if (age > 14) warnings.push("Historical snapshot · " + age + " days old. Activity, maturities and watchlist matches reflect the snapshot date.");
+  var conflicts = (dashboard.maturity_wall || []).filter(maturityConflict).length;
+  if (conflicts) warnings.push("Maturity dates before listing excluded from the chart (" + conflicts + "). See flagged table rows.");
+  var warning = document.getElementById("snapshot-warning");
+  warning.textContent = warnings.join(" ");
+  warning.hidden = !warnings.length;
 
-  /* Release gate badge */
+  document.getElementById("demo-badge").hidden = !dashboard.demo_mode;
   var gateBadge = document.getElementById("gate-badge");
-  if (gateBadge && audit && audit.release_gate && audit.release_gate.passed) {
-    gateBadge.textContent = "Release gate passed";
-    gateBadge.hidden = false;
-  }
+  gateBadge.hidden = warnings.length > 0 || dashboard.demo_mode || !audit ||
+    fmtDate(audit.generated_at) !== asOf || !audit.release_gate || !audit.release_gate.passed;
+  gateBadge.textContent = "Checks passed at build time";
 }
 
 /* ============================================================
@@ -608,10 +619,10 @@ function aggregateMaturityByQuarter(rows) {
   var buckets = {};
   var perilSet = new Set();
   rows.forEach(function (row) {
-    if (!row.maturity_date) return;
+    if (!row.maturity_date || maturityConflict(row)) return;
     var d = new Date(row.maturity_date);
-    var q = Math.floor(d.getMonth() / 3) + 1;
-    var key = d.getFullYear() + " Q" + q;
+    var q = Math.floor(d.getUTCMonth() / 3) + 1;
+    var key = d.getUTCFullYear() + " Q" + q;
     if (!buckets[key]) buckets[key] = {};
     var perils = row.peril_codes || [];
     if (!perils.length) perils = ["unknown"];
@@ -960,7 +971,7 @@ function candidatesColumns() {
   ];
 }
 
-function maturityColumns() {
+function maturityColumns(rows) {
   return [
     { key: "tranche_name", label: "Tranche", fmt: function (r) { return escHtml(r.tranche_name || ""); } },
     { key: "sponsor_name", label: "Sponsor", fmt: function (r) { return escHtml(r.sponsor_name || ""); } },
@@ -972,9 +983,18 @@ function maturityColumns() {
       return fmtCapital(r.issue_amount) + (r.currency && r.currency !== "USD" ? " " + escHtml(r.currency) : "");
     }, sortVal: function (r) { return String(r.issue_amount || 0); } },
     { key: "listed_date", label: "Listed", cls: "nowrap mono", fmt: function (r) { return escHtml(fmtDate(r.listed_date)); }, sortVal: function (r) { return r.listed_date || ""; } },
-    { key: "maturity_date", label: "Maturity", cls: "nowrap mono", fmt: function (r) { return escHtml(fmtDate(r.maturity_date)); }, sortVal: function (r) { return r.maturity_date || ""; } },
+    { key: "maturity_date", label: "Maturity", cls: "nowrap mono", fmt: function (r) {
+      return maturityConflict(r) ? "Before listing · verify" : escHtml(fmtDate(r.maturity_date));
+    }, sortVal: function (r) { return r.maturity_date || ""; } },
+    { key: "trigger_type", label: "Trigger", fmt: function (r) {
+      if (!r.trigger_type) return "—";
+      var label = r.trigger_type.replace(/_/g, " ");
+      return sourceLink(r.trigger_source_url, label) || escHtml(label);
+    } },
     { key: "source_url", label: "Source", fmt: function (r) { return sourceLink(r.source_url, "BSX"); } },
-  ];
+  ].filter(function (column) {
+    return column.key !== "trigger_type" || rows.some(function (row) { return row.trigger_type; });
+  });
 }
 
 function renderTable(tableId, stateKey, columns) {
@@ -1231,7 +1251,7 @@ async function main() {
   /* Tables */
   setupTable("watchlist-table", "watchlist", watchlistColumns(), "watchlist-search", "watchlist-more", dashboard.watchlist || []);
   setupTable("candidates-table", "candidates", candidatesColumns(), "candidates-search", "candidates-more", dashboard.watchlist_review_candidates || []);
-  setupTable("maturity-table", "maturity", maturityColumns(), "maturity-search", "maturity-more", dashboard.maturity_wall || []);
+  setupTable("maturity-table", "maturity", maturityColumns(dashboard.maturity_wall || []), "maturity-search", "maturity-more", dashboard.maturity_wall || []);
 
   setupTabs();
   setupNavHighlight();

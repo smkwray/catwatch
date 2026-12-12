@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import typer
@@ -32,11 +33,10 @@ def fetch_bsx(
         None,
         help="Optional page cap for debugging. Omit to crawl the full BSX ILS listing.",
     ),
-    force: bool = False,
 ) -> None:
     settings = get_settings()
     normalized_max_pages = max_pages if (max_pages or 0) > 0 else None
-    result = fetch_bsx_ils(settings=settings, max_pages=normalized_max_pages, force=force)
+    result = fetch_bsx_ils(settings=settings, max_pages=normalized_max_pages)
     if normalized_max_pages is not None:
         typer.echo("warning: BSX crawl was page-limited; downstream registry/watchlist may be incomplete")
     typer.echo(f"saved {len(result)} BSX records")
@@ -79,9 +79,9 @@ def fetch_sec(
 
 
 @app.command("fetch-stormevents")
-def fetch_stormevents(year_start: int = 2024, year_end: int = 2025) -> None:
+def fetch_stormevents(year_start: int = 2024, year_end: int | None = None) -> None:
     settings = get_settings()
-    result = fetch_stormevents_files(settings=settings, year_start=year_start, year_end=year_end)
+    result = fetch_stormevents_files(settings=settings, year_start=year_start, year_end=year_end or settings.as_of_date.year)
     typer.echo(f"downloaded {len(result)} Storm Events files")
 
 
@@ -150,7 +150,7 @@ def build_review_queue_cmd(limit: int = 250) -> None:
 
 @app.command("release-check")
 def release_check_cmd() -> None:
-    settings = get_settings()
+    settings = get_settings(staged=True)
     result = run_release_check(settings=settings)
     typer.echo(f"release check passed: {result}")
 
@@ -162,6 +162,7 @@ def validate_public_snapshot_cmd(
     ),
 ) -> None:
     settings = get_settings()
+    settings.as_of_date = date.today()
     result = validate_public_snapshot(settings=settings, check_freshness=not skip_freshness)
     typer.echo(f"public snapshot validation passed: {result}")
 
@@ -169,12 +170,14 @@ def validate_public_snapshot_cmd(
 @app.command("refresh-all")
 def refresh_all(
     stormevents_year_start: int = 2024,
-    stormevents_year_end: int = 2025,
+    stormevents_year_end: int | None = None,
     usgs_days: int = 14,
     usgs_min_magnitude: float = 5.5,
 ) -> None:
-    settings = get_settings()
-    fetch_bsx_ils(settings=settings, max_pages=None, force=False)
+    settings = get_settings(staged=True)
+    if not (settings.raw_dir / "bma" / "regulated-entities.html").is_file():
+        raise typer.BadParameter("supply an authorized BMA export under raw/bma/regulated-entities.html")
+    fetch_bsx_ils(settings=settings)
     fetch_bma_for_names(settings=settings, names=infer_names_from_bsx(settings))
     fetch_sec_for_sponsors(
         settings=settings,
@@ -186,13 +189,13 @@ def refresh_all(
     fetch_usgs_events(settings=settings, days=usgs_days, min_magnitude=usgs_min_magnitude)
     fetch_ibtracs_csv(settings=settings, kind="active")
     fetch_fema_disaster_declarations(settings=settings)
-    fetch_stormevents_files(settings=settings, year_start=stormevents_year_start, year_end=stormevents_year_end)
+    fetch_stormevents_files(settings=settings, year_start=stormevents_year_start, year_end=stormevents_year_end or settings.as_of_date.year)
     build_registry(settings=settings)
     build_watchlist(settings=settings)
     build_site_data(settings=settings)
     audit_processed_data(settings=settings)
     build_manual_review_queue(settings=settings)
-    typer.echo("refresh complete")
+    typer.echo(f"staged refresh in {settings.output_root}")
 
 
 @app.command("demo-site-data")

@@ -1,10 +1,11 @@
 from pathlib import Path
 
 import polars as pl
+import pytest
 
 from opencatwatch.config import Settings
 from opencatwatch.sources import bma, bsx, ibtracs, nws, openfema, sec
-from opencatwatch.utils import read_jsonl
+from opencatwatch.utils import read_json, read_jsonl
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -229,7 +230,7 @@ def test_fetch_sec_writes_scan_manifest_for_targeted_terms(monkeypatch, tmp_path
     assert "Mangrove Risk Solutions Bermuda Ltd" in manifest["terms"]
 
 
-def test_fetch_bma_writes_ranked_review_candidates_and_manifest(monkeypatch, tmp_path: Path):
+def test_fetch_bma_writes_ranked_review_candidates_and_manifest(tmp_path: Path):
     settings = _settings(tmp_path)
     directory_html = """
     <html><body>
@@ -255,8 +256,9 @@ def test_fetch_bma_writes_ranked_review_candidates_and_manifest(monkeypatch, tmp
     </body></html>
     """
 
-    monkeypatch.setattr(bma, "build_session", lambda settings: object())
-    monkeypatch.setattr(bma, "request_text", lambda session, url, settings: directory_html)
+    export = settings.raw_dir / "bma" / "regulated-entities.html"
+    export.parent.mkdir(parents=True)
+    export.write_text(directory_html, encoding="utf-8")
 
     result = bma.fetch_bma_for_names(settings=settings, names=["Artex Axcell Re (Bermuda) Ltd"])
 
@@ -269,31 +271,40 @@ def test_fetch_bma_writes_ranked_review_candidates_and_manifest(monkeypatch, tmp
     assert manifest["review_candidates"] == result["review_candidates"]
 
 
-def test_rebuild_bsx_from_raw_reparses_saved_detail_pages(tmp_path: Path):
+def test_live_fetch_rejects_sample_and_missing_contacts(tmp_path: Path):
     settings = _settings(tmp_path)
-    detail_html = """
-    <html>
-      <body>
-        <h1>Foundation Re IV Limited -Series 2023-1 – Class A Principal At-Risk VRN due January 8,2027</h1>
-        <div>Listing Type:</div><div>Insurance Linked Security</div>
-        <div>Listing Status:</div><div>Listed</div>
-        <div>Listed on BSX:</div><div>2023-01-09</div>
-        <div>Currency:</div><div>USD</div>
-        <div>CFI code:</div><div>DBFNBR</div>
-      </body>
-    </html>
+    for contact in ("", "Example", "OpenCatWatch/0.1 (contact contact@example.com)"):
+        settings.user_agent = contact
+        with pytest.raises(ValueError, match="OPENCATWATCH_USER_AGENT"):
+            bsx.fetch_bsx_ils(settings)
+
+
+def test_bsx_crawl_checks_directory_total_and_never_falls_back(monkeypatch, tmp_path: Path):
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(bsx, "build_session", lambda _: object())
+    index = """
+    <table><tbody><tr><td><a href="/company/1">Example Re</a></td>
+    <td>Insurance Linked Security (ILS)</td></tr></tbody></table>2 listings
     """
-    raw_detail = settings.raw_dir / "bsx" / "detail_1.html"
-    raw_detail.parent.mkdir(parents=True, exist_ok=True)
-    raw_detail.write_text(detail_html, encoding="utf-8")
-    existing_processed = settings.processed_dir / "bsx" / "company_records.jsonl"
-    existing_processed.parent.mkdir(parents=True, exist_ok=True)
-    existing_processed.write_text(
-        '{"source_url":"https://www.bsx.com/company_details.php?CompanyID=123"}\n',
-        encoding="utf-8",
-    )
-
-    rows = bsx.rebuild_bsx_from_raw(settings)
-
-    assert rows[0]["source_url"] == "https://www.bsx.com/company_details.php?CompanyID=123"
-    assert rows[0]["maturity_date"] == "2027-01-08"
+    detail = """
+    <main><div class="field--name-companyname">Example Re</div>
+    <div class="listing-type">Insurance Linked Security (ILS)</div>
+    <div>Listing Date</div><time>08 Aug 2023</time>
+    <div>Status</div><span>Listed</span></main>
+    """
+    pages = {
+        bsx.BSX_ILS_URL: index + '<a rel="next" href="?page=1">Next</a>',
+        bsx.BSX_ILS_URL.split("?")[0] + "?page=1": index.replace("/1", "/2"),
+        "https://www.bsx.com/company/1": detail,
+        "https://www.bsx.com/company/2": detail.replace("Example Re", "Example Re II"),
+    }
+    monkeypatch.setattr(bsx, "request_text", lambda _, url, settings: pages[url])
+    manifest = settings.processed_dir / "bsx" / "manifest.json"
+    assert len(bsx.fetch_bsx_ils(settings, max_pages=1)) == 1
+    assert not read_json(manifest)["crawl_complete"]
+    assert len(bsx.fetch_bsx_ils(settings)) == 2
+    assert read_json(manifest)["crawl_complete"]
+    pages[bsx.BSX_ILS_URL] = index
+    with pytest.raises(ValueError, match="expected 2"):
+        bsx.fetch_bsx_ils(settings)
+    assert not read_json(manifest)["crawl_complete"]

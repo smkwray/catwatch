@@ -38,6 +38,7 @@ class Settings:
     http_retry_attempts: int = 3
     http_retry_backoff_seconds: float = 0.5
     http_retry_max_backoff_seconds: float = 8.0
+    staged: bool = False
 
     @property
     def project_root(self) -> Path:
@@ -58,19 +59,23 @@ class Settings:
         return self.project_root / "data" / "manual"
 
     @property
+    def output_root(self) -> Path:
+        return self.processed_dir / "snapshot" if self.staged else self.project_root
+
+    @property
     def dashboard_path(self) -> Path:
-        return self.project_root / "apps" / "site" / "data" / "dashboard.json"
+        return self.output_root / "apps" / "site" / "data" / "dashboard.json"
 
     @property
     def reports_dir(self) -> Path:
-        return self.project_root / "reports"
+        return self.output_root / "reports"
 
     @property
     def as_of_timestamp(self) -> str:
         return datetime.combine(self.as_of_date, time.min, tzinfo=UTC).isoformat().replace("+00:00", "Z")
 
 
-def get_settings() -> Settings:
+def get_settings(*, staged: bool = False) -> Settings:
     load_dotenv()
     workspace_root = Path(__file__).resolve().parents[2]
     data_dir = _resolve_data_dir(workspace_root)
@@ -89,6 +94,7 @@ def get_settings() -> Settings:
         sec_max_rps=int(os.getenv("OPENCATWATCH_SEC_MAX_RPS", "5")),
         data_dir=data_dir,
         workspace_root=workspace_root,
+        staged=staged,
         as_of_date=as_of_date,
         as_of_date_is_explicit=bool(as_of_date_value),
         http_retry_attempts=int(os.getenv("OPENCATWATCH_HTTP_RETRY_ATTEMPTS", "3")),

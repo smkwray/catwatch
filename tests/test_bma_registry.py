@@ -3,7 +3,7 @@ from datetime import date
 from pathlib import Path
 
 from opencatwatch.config import Settings
-from opencatwatch.pipelines.registry import build_registry
+from opencatwatch.pipelines.registry import _default_trigger_with_method, build_registry
 from opencatwatch.sources.bma import (
     build_bma_aliases,
     build_bma_review_candidates,
@@ -1133,3 +1133,34 @@ def test_build_registry_marks_program_titles_with_trailing_punctuation_as_progra
     tranche = read_jsonl(settings.processed_dir / "registry" / "tranches.jsonl")[0]
     assert tranche["record_type"] == "programme"
     assert tranche["is_programme_shell"] is True
+
+
+def test_maturity_override_recomputes_status_and_risk_end(tmp_path: Path):
+    settings = _settings(tmp_path)
+    settings.as_of_date = date(2026, 1, 1)
+    row = {
+        "title": "Example Re Class A",
+        "listing_status": "Listed",
+        "listed_date": "2023-08-08",
+        "maturity_date": "2023-07-25",
+        "source_url": "https://example.com/company/1",
+    }
+    write_jsonl(settings.processed_dir / "bsx" / "company_records.jsonl", [row])
+    settings.manual_dir.mkdir()
+    (settings.manual_dir / "tranche_overrides.csv").write_text(
+        "tranche_name,field_name,override_value,source_url,notes\n"
+        "Example Re Class A,maturity_date,2033-07-25,https://example.com/1,Confirmed maturity\n",
+        encoding="utf-8",
+    )
+    tranche, = read_jsonl(Path(build_registry(settings)))
+    assert tranche["maturity_source_type"] == "manual_override"
+    assert tranche["maturity_source_url"] == "https://example.com/1"
+    assert tranche["maturity_date"] == tranche["risk_end_date"] == "2033-07-25"
+    assert tranche["status"] == "outstanding"
+
+
+def test_no_industry_loss_inference_from_generic_index():
+    assert _default_trigger_with_method("Example Re", "index") == (None, "missing")
+    assert _default_trigger_with_method("Example Re", "industry loss index") == (
+        "industry_loss_index", "bsx_detail"
+    )

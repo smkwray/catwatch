@@ -11,18 +11,13 @@ from ..utils import (
     extract_labeled_field,
     normalize_name,
     parse_date_maybe,
-    read_jsonl,
     utcnow_iso,
     write_json,
     write_records_bundle,
 )
 
-BSX_ILS_URLS = [
-    "https://www.bsx.com/comp_insurance_linked_securities.php/media/pdf/comp_international_companies.php",
-    "https://www.bsx.com/comp_insurance_linked_securities.php/media/media/comp_insurance_linked_securities.php?CompanyName=&CurrentPage=1&Process=7",
-    "https://www.bsx.com/comp_insurance_linked_securities.php",
-    "https://www.bsx.com/comp_securities/insurance_linked_securities.php",
-]
+BSX_ILS_URL = "https://www.bsx.com/listed-securities?CoListingType=4&CoStatus=1"
+ILS_LABEL = "Insurance Linked Security (ILS)"
 
 
 def infer_security_kind(title: str, listing_type: str | None = None) -> str:
@@ -37,26 +32,23 @@ def infer_security_kind(title: str, listing_type: str | None = None) -> str:
 
 def parse_listing_links(html: str, base_url: str) -> list[str]:
     soup = BeautifulSoup(html, "lxml")
-    links: list[str] = []
-    for a in soup.find_all("a", href=True):
-        href = a.get("href", "")
-        if "company_details.php?companyid=" in href.lower():
-            links.append(urljoin(base_url, href))
-    return sorted(set(links))
+    links = set()
+    for row in soup.select("tbody tr"):
+        link = row.find("a", href=re.compile(r"^/company/[0-9]+$"))
+        cells = row.find_all("td")
+        if not link or not cells or cells[-1].get_text(strip=True) != ILS_LABEL:
+            raise ValueError("unexpected row in BSX listed ILS directory")
+        links.add(urljoin(base_url, link["href"]))
+    return sorted(links)
 
 
 def parse_pagination_links(html: str, base_url: str) -> list[str]:
-    soup = BeautifulSoup(html, "lxml")
-    links: list[str] = []
-    for a in soup.find_all("a", href=True):
-        href = a.get("href", "")
-        lower = href.lower()
-        if "comp_insurance_linked_securities.php" not in lower and "insurance_linked_securities.php" not in lower:
-            continue
-        if "currentpage=" not in lower and "page=" not in lower:
-            continue
-        links.append(urljoin(base_url, href))
-    return sorted(set(links))
+    link = BeautifulSoup(html, "lxml").select_one('a[rel~="next"][href]')
+    if not link:
+        return []
+    if not link["href"].startswith("?"):
+        raise ValueError("unexpected BSX next page URL")
+    return [urljoin(base_url, link["href"])]
 
 
 def _extract_field(lines: list[str], *labels: str) -> str | None:
@@ -240,16 +232,24 @@ def _extract_issue_amount(lines: list[str]) -> str | None:
 
 def parse_company_page(html: str, source_url: str) -> dict:
     soup = BeautifulSoup(html, "lxml")
-    title_el = soup.find(["h1", "h2", "h3"])
+    modern = soup.select_one(".listing-type")
+    if modern:
+        soup = soup.find("main") or soup
+    title_el = soup.select_one(".field--name-companyname") if modern else soup.find(["h1", "h2", "h3"])
     title = title_el.get_text(" ", strip=True) if title_el else ""
     text_lines = [s.strip() for s in soup.stripped_strings if s.strip()]
-    company_id_match = re.search(r"CompanyID=(\d+)", source_url, flags=re.IGNORECASE)
+    company_id_match = re.search(r"(?:CompanyID=|/company/)(\d+)", source_url, flags=re.IGNORECASE)
     company_id = company_id_match.group(1) if company_id_match else None
-    listing_type = _extract_field(text_lines, "Listing Type")
+    listing_type = modern.get_text(strip=True) if modern else _extract_field(text_lines, "Listing Type")
     issuer_name = _extract_issuer_name(text_lines, title)
     maturity_date, maturity_extraction_method = _extract_maturity_from_structured_fields(soup)
     if not maturity_date:
-        maturity_date, maturity_extraction_method = _extract_maturity_from_lines(text_lines)
+        if modern:
+            maturity_date = parse_date_maybe(_extract_field(text_lines, "Maturity Date"))
+            if maturity_date:
+                maturity_extraction_method = "detail_field"
+        else:
+            maturity_date, maturity_extraction_method = _extract_maturity_from_lines(text_lines)
     if not maturity_date:
         maturity_date = _extract_maturity_date(title)
         if maturity_date:
@@ -261,9 +261,9 @@ def parse_company_page(html: str, source_url: str) -> dict:
         "company_id": company_id,
         "title": title,
         "listing_type": listing_type,
-        "listing_status": _extract_field(text_lines, "Listing Status"),
-        "listed_date": parse_date_maybe(_extract_field(text_lines, "Listed on BSX")),
-        "available_to": _extract_field(text_lines, "Available to"),
+        "listing_status": _extract_field(text_lines, "Listing Status", "Status"),
+        "listed_date": parse_date_maybe(_extract_field(text_lines, "Listed on BSX", "Listing Date")),
+        "available_to": _extract_field(text_lines, "Available to", "Investors"),
         "currency": _extract_field(text_lines, "Currency", "BSX Currency"),
         "cusip": _extract_field(text_lines, "CUSIP"),
         "isin": _extract_field(text_lines, "ISIN"),
@@ -275,110 +275,54 @@ def parse_company_page(html: str, source_url: str) -> dict:
         "maturity_extraction_method": maturity_extraction_method,
         "security_kind": infer_security_kind(title, listing_type=listing_type),
         "retrieved_at": utcnow_iso(),
-        "extraction_method": "html_labeled_fields_v2",
-        }
+        "extraction_method": "html_labeled_fields_v3",
+    }
 
     return record
 
 
-def _request_first_working_listing_page(session, settings: Settings) -> tuple[str, str]:
-    errors: list[str] = []
-    for url in BSX_ILS_URLS:
-        try:
-            return url, request_text(session, url, settings)
-        except Exception as exc:  # pragma: no cover - network failure path
-            errors.append(f"{url}: {exc}")
-    raise RuntimeError("unable to fetch BSX ILS listings: " + " | ".join(errors))
-
-
-def _detail_file_sort_key(path) -> int:
-    match = re.search(r"detail_(\d+)\.html$", path.name)
-    return int(match.group(1)) if match else 0
-
-
-def rebuild_bsx_from_raw(settings: Settings) -> list[dict]:
-    raw_dir = settings.raw_dir / "bsx"
-    detail_paths = sorted(raw_dir.glob("detail_*.html"), key=_detail_file_sort_key)
-    if not detail_paths:
-        raise RuntimeError("no saved BSX raw detail pages available for fallback reparse")
-
-    existing_records = read_jsonl(settings.processed_dir / "bsx" / "company_records.jsonl")
-    records: list[dict] = []
-    for index, detail_path in enumerate(detail_paths):
-        html = detail_path.read_text(encoding="utf-8", errors="replace")
-        source_url = existing_records[index].get("source_url") if index < len(existing_records) else None
-        if not source_url:
-            company_id_match = re.search(r"CompanyID=(\d+)", html, flags=re.IGNORECASE)
-            company_id = company_id_match.group(1) if company_id_match else None
-            source_url = (
-                f"https://www.bsx.com/company_details.php?CompanyID={company_id}"
-                if company_id
-                else f"https://www.bsx.com/company_details.php?raw_index={index + 1}"
-            )
-        records.append(parse_company_page(html, source_url=source_url))
-
-    processed_base = settings.processed_dir / "bsx" / "company_records"
-    write_records_bundle(processed_base, records)
-    write_json(
-        settings.processed_dir / "bsx" / "manifest.json",
-        {
-            "source": "bsx",
-            "record_count": len(records),
-            "detail_count": len(detail_paths),
-            "reparsed_from_raw": True,
-            "retrieved_at": utcnow_iso(),
-        },
-    )
-    return records
-
-
-def fetch_bsx_ils(settings: Settings, max_pages: int | None = None, force: bool = False) -> list[dict]:
+def fetch_bsx_ils(settings: Settings, max_pages: int | None = None) -> list[dict]:
     session = build_session(settings)
-    raw_dir = settings.raw_dir / "bsx"
     processed_base = settings.processed_dir / "bsx" / "company_records"
-
-    try:
-        first_url, first_html = _request_first_working_listing_page(session, settings)
-    except RuntimeError:
-        return rebuild_bsx_from_raw(settings)
-    (raw_dir / "index_page_1.html").parent.mkdir(parents=True, exist_ok=True)
-    (raw_dir / "index_page_1.html").write_text(first_html, encoding="utf-8")
-
+    manifest = processed_base.with_name("manifest.json")
+    write_json(manifest, {"source": "bsx", "crawl_complete": False})
     page_urls: list[str] = []
-    pending_urls = [first_url]
-    seen_page_urls: set[str] = set()
-    detail_links: list[str] = []
-    while pending_urls and (max_pages is None or len(page_urls) < max_pages):
-        page_url = pending_urls.pop(0)
-        if page_url in seen_page_urls:
-            continue
-        seen_page_urls.add(page_url)
-        page_urls.append(page_url)
-        if len(page_urls) == 1:
-            html = first_html
-        else:
-            html = request_text(session, page_url, settings)
-            (raw_dir / f"index_page_{len(page_urls)}.html").write_text(html, encoding="utf-8")
-        detail_links.extend(parse_listing_links(html, page_url))
-        for pagination_url in parse_pagination_links(html, page_url):
-            if pagination_url not in seen_page_urls and pagination_url not in pending_urls:
-                pending_urls.append(pagination_url)
+    detail_links: set[str] = set()
+    pending = [BSX_ILS_URL]
+    expected = None
+    while pending and (max_pages is None or len(page_urls) < max_pages):
+        url = pending[0]
+        html = request_text(session, url, settings)
+        count = re.search(r"([0-9,]+)\s+listings?\b", html, re.IGNORECASE)
+        if not count:
+            raise ValueError("BSX listing count missing")
+        total = int(count.group(1).replace(",", ""))
+        links = parse_listing_links(html, url)
+        if not links or detail_links.intersection(links) or expected not in (None, total):
+            raise ValueError("empty, repeated or changing BSX listing page")
+        expected = total
+        page_urls.append(url)
+        detail_links.update(links)
+        pending = parse_pagination_links(html, url)
 
-    detail_links = sorted(set(detail_links))
-    records: list[dict] = []
-    for idx, detail_url in enumerate(detail_links, start=1):
-        html = request_text(session, detail_url, settings)
-        (raw_dir / f"detail_{idx}.html").write_text(html, encoding="utf-8")
-        records.append(parse_company_page(html, source_url=detail_url))
+    if not pending and len(detail_links) != expected:
+        raise ValueError(f"expected {expected} BSX listings, found {len(detail_links)}")
+
+    records = []
+    for url in sorted(detail_links):
+        record = parse_company_page(request_text(session, url, settings), source_url=url)
+        if not record["title"] or record["listing_type"] != ILS_LABEL or not record["listed_date"]:
+            raise ValueError(f"invalid BSX ILS detail: {url}")
+        records.append(record)
 
     write_records_bundle(processed_base, records)
-    page_limit_reached = max_pages is not None and bool(pending_urls)
-    write_json(settings.processed_dir / "bsx" / "manifest.json", {
+    write_json(manifest, {
         "source": "bsx",
         "pages_requested": page_urls,
         "page_limit": max_pages,
-        "page_limit_reached": page_limit_reached,
-        "crawl_complete": not page_limit_reached,
+        "page_limit_reached": bool(pending),
+        "crawl_complete": not pending,
+        "expected_count": expected,
         "detail_count": len(detail_links),
         "record_count": len(records),
         "retrieved_at": utcnow_iso(),

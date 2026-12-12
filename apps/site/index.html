@@ -25,6 +25,7 @@
       </div>
       <button id="themeToggle" class="theme-toggle" onclick="ocwToggleTheme()" aria-label="Toggle theme">&#9790;</button>
     </div>
+    <p id="snapshot-warning" role="status" hidden></p>
     <div class="hero-stats" id="hero-stats">
       <div class="hero-stat">
         <span class="hero-stat-value" id="stat-capital">&mdash;</span>
@@ -134,7 +135,7 @@
       <div class="runway-grid" id="runway-grid"></div>
       <div class="chart-frame" style="margin-top:28px">
         <h3 class="chart-title">Maturity wall by quarter</h3>
-        <p class="chart-sub">Peril-tranche tags by maturity quarter, colored by peril family. Multi-peril tranches appear in each relevant stack.</p>
+        <p class="chart-sub">Peril-tranche tags by maturity quarter for up to 200 records with the earliest maturity dates. Multi-peril tranches appear in each relevant stack.</p>
         <div id="chart-maturity" class="chart-canvas" style="height:400px"></div>
       </div>
     </div>
